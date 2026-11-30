@@ -6,6 +6,9 @@ import Supabase
 enum TTSGatewayError: LocalizedError, Sendable {
     case invalidText
     case invalidAudio
+    /// The server found no active subscription for this account. Retrying
+    /// the same request cannot succeed.
+    case subscriptionRequired
 
     var errorDescription: String? {
         switch self {
@@ -13,7 +16,17 @@ enum TTSGatewayError: LocalizedError, Sendable {
             L("That phrase cannot be played.")
         case .invalidAudio:
             L("The voice audio could not be loaded.")
+        case .subscriptionRequired:
+            L("We couldn’t confirm your Kumusta Pro subscription. Close and reopen Kumusta, or tap Restore purchases in Profile.")
         }
+    }
+
+    /// Recognises the Edge Function's `403 premium_required` response.
+    static func isSubscriptionRefusal(statusCode: Int, body: Data) -> Bool {
+        guard statusCode == 403,
+              let payload = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        else { return false }
+        return payload["code"] as? String == "premium_required"
     }
 }
 
@@ -312,6 +325,10 @@ actor SupabaseElevenLabsTTSGateway: TagalogTTSProviding {
         do {
             data = try await invokeTTS(request)
         } catch {
+            if case let FunctionsError.httpError(code, body) = error,
+               TTSGatewayError.isSubscriptionRefusal(statusCode: code, body: body) {
+                throw TTSGatewayError.subscriptionRequired
+            }
             guard Self.isRetryable(error) else { throw error }
             try await Task.sleep(for: Self.transientRetryDelay)
             try Task.checkCancellation()

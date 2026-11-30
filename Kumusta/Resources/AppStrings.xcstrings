@@ -3460,6 +3460,9 @@
     "Vowel sounds + diacritics" : {
       "extractionState" : "manual"
     },
+    "We couldn’t confirm your Kumusta Pro subscription. Close and reopen Kumusta, or tap Restore purchases in Profile." : {
+      "extractionState" : "manual"
+    },
     "WELCOME BACK" : {
       "extractionState" : "manual"
     },

@@ -2434,7 +2434,12 @@ struct AudioSpeedControls: View {
             Self.logger.error(
                 "Lesson audio failed after fallback handling. Error: \(String(reflecting: error), privacy: .public)"
             )
-            errorMessage = L("Audio is taking a break. Try again in a moment.")
+            if case TTSGatewayError.subscriptionRequired = error {
+                // Trying again cannot help, so do not suggest it.
+                errorMessage = error.localizedDescription
+            } else {
+                errorMessage = L("Audio is taking a break. Try again in a moment.")
+            }
             trackPlayback(speed: speed, source: source, result: "failed")
         }
         busySpeed = nil

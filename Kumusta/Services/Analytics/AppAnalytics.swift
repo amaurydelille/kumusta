@@ -75,6 +75,7 @@ final class AppAnalytics: AnalyticsTracking, @unchecked Sendable {
 
         capturePostHog(input)
 
+        guard Self.belongsInFirstPartyStream(input) else { return }
         Task {
             await outbox.enqueue(input)
             await flushOutbox()
@@ -93,6 +94,7 @@ final class AppAnalytics: AnalyticsTracking, @unchecked Sendable {
 
         capturePostHog(input)
 
+        guard Self.belongsInFirstPartyStream(input) else { return }
         await outbox.enqueue(input)
         await flushOutbox()
     }
@@ -116,6 +118,18 @@ final class AppAnalytics: AnalyticsTracking, @unchecked Sendable {
 
     static let onboardingFlowVersion = "first_lesson_v2"
 
+    /// The Supabase stream keeps the onboarding funnel only: events named
+    /// `onboarding_*` or raised on an `onboarding_*` screen. The database
+    /// applies the same rule (`kumusta_validate_analytics_event`), so this
+    /// only saves the request.
+    static func isOnboardingEvent(name: String, screenName: String?) -> Bool {
+        name.hasPrefix("onboarding_") || screenName?.hasPrefix("onboarding_") == true
+    }
+
+    static func belongsInFirstPartyStream(_ input: AnalyticsSyncInput) -> Bool {
+        isOnboardingEvent(name: input.eventName, screenName: input.properties["screen_name"])
+    }
+
     private func commonProperties(
         for event: AnalyticsEvent,
         properties: [String: String]
@@ -128,8 +142,7 @@ final class AppAnalytics: AnalyticsTracking, @unchecked Sendable {
         if let appBuild {
             result["app_build"] = appBuild
         }
-        if event.rawValue.hasPrefix("onboarding_") ||
-            properties["screen_name"]?.hasPrefix("onboarding_") == true {
+        if Self.isOnboardingEvent(name: event.rawValue, screenName: properties["screen_name"]) {
             result["onboarding_flow_version"] = Self.onboardingFlowVersion
         }
         return result
@@ -143,6 +156,11 @@ final class AppAnalytics: AnalyticsTracking, @unchecked Sendable {
         guard let repository = lock.withLock({ remoteRepository }) else { return }
         guard await outbox.beginFlush() else { return }
         while let input = await outbox.nextForDelivery() {
+            guard Self.belongsInFirstPartyStream(input) else {
+                // Queued by an earlier build that sent every event.
+                await outbox.remove(input.clientEventID)
+                continue
+            }
             do {
                 // Anonymous identities can write only their validated,
                 // owner-scoped analytics rows; onboarding does not wait for

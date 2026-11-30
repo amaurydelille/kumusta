@@ -132,3 +132,56 @@ struct AdaptiveLearningOutboxTests {
         }
     }
 }
+
+/// The Supabase analytics stream keeps the onboarding funnel only. The
+/// database applies the same rule in `kumusta_validate_analytics_event`.
+struct AnalyticsFirstPartyStreamTests {
+    @Test
+    func onboardingEventsAreKept() {
+        #expect(AppAnalytics.isOnboardingEvent(name: "onboarding_started", screenName: nil))
+        #expect(AppAnalytics.isOnboardingEvent(name: "onboarding_completed", screenName: "onboarding_first_lesson"))
+        #expect(AppAnalytics.isOnboardingEvent(name: "screen_viewed", screenName: "onboarding_goal"))
+    }
+
+    @Test
+    func everythingElseStaysOutOfTheFirstPartyStream() {
+        #expect(!AppAnalytics.isOnboardingEvent(name: "lesson_audio_played", screenName: nil))
+        #expect(!AppAnalytics.isOnboardingEvent(name: "app_opened", screenName: nil))
+        #expect(!AppAnalytics.isOnboardingEvent(name: "paywall_viewed", screenName: "paywall"))
+        #expect(!AppAnalytics.isOnboardingEvent(name: "purchase_completed", screenName: nil))
+    }
+
+    @Test
+    func queuedEventsAreFilteredByTheirOwnProperties() {
+        let onboarding = AnalyticsSyncInput(
+            eventName: "screen_viewed",
+            properties: ["screen_name": "onboarding_goal", "app_version": "1.0.0"],
+            appVersion: "1.0.0"
+        )
+        let lesson = AnalyticsSyncInput(
+            eventName: "lesson_started",
+            properties: ["app_version": "1.0.0"],
+            appVersion: "1.0.0"
+        )
+        #expect(AppAnalytics.belongsInFirstPartyStream(onboarding))
+        #expect(!AppAnalytics.belongsInFirstPartyStream(lesson))
+    }
+}
+
+/// A refused subscription must not be reported as a temporary audio outage.
+struct TTSSubscriptionRefusalTests {
+    @Test
+    func premiumRequiredResponseIsASubscriptionRefusal() {
+        let body = Data(#"{"code":"premium_required","message":"Kumusta Pro is required."}"#.utf8)
+        #expect(TTSGatewayError.isSubscriptionRefusal(statusCode: 403, body: body))
+    }
+
+    @Test
+    func otherFailuresAreNotSubscriptionRefusals() {
+        let premium = Data(#"{"code":"premium_required"}"#.utf8)
+        let other = Data(#"{"code":"registered_account_required"}"#.utf8)
+        #expect(!TTSGatewayError.isSubscriptionRefusal(statusCode: 403, body: other))
+        #expect(!TTSGatewayError.isSubscriptionRefusal(statusCode: 503, body: premium))
+        #expect(!TTSGatewayError.isSubscriptionRefusal(statusCode: 403, body: Data()))
+    }
+}

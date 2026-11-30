@@ -102,6 +102,8 @@ struct RevenueCatHostedPaywallView: View {
                 return
             }
 
+            await attachPurchaseIdentity()
+
             if let offeringIdentifier {
                 guard let offering = await loadOffering(identifier: offeringIdentifier) else {
                     sdkState = .unavailable
@@ -155,6 +157,27 @@ struct RevenueCatHostedPaywallView: View {
         guard routingGate.shouldRouteDismissal else { return }
         dependencies.analytics.track(.paywallDismissed, properties: ["offering": offeringIdentifier ?? "default", "screen_name": "paywall"])
         onDismissed()
+    }
+
+    /// A purchase made while RevenueCat is still on its own anonymous ID
+    /// reaches the server with no account to attach to. Launch already links
+    /// the two, but that attempt is skipped when the device is briefly
+    /// offline, so link them again before the plans can be bought.
+    ///
+    /// This never blocks the paywall: after a few attempts the plans show
+    /// anyway, and the server recovers such a purchase from RevenueCat.
+    private func attachPurchaseIdentity() async {
+        guard let authSessionProvider = dependencies.authSessionProvider else { return }
+        for attempt in 1 ... 3 {
+            if let identity = try? await authSessionProvider.bootstrapAnonymousSession(),
+               (try? await dependencies.purchaseService.configure(
+                   appUserID: identity.id.uuidString.lowercased()
+               )) != nil {
+                return
+            }
+            guard attempt < 3, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
     }
 
     private func loadOffering(identifier: String) async -> Offering? {
