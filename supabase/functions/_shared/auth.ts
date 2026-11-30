@@ -2,6 +2,11 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.57.4";
 import { HttpError, requiredEnv } from "./http.ts";
+import {
+  adoptUnmappedPurchase,
+  fetchRevenueCatCustomer,
+  mirrorEntitlements,
+} from "./revenuecat_sync.ts";
 
 export type RateLimitScope =
   | "elevenlabs_tts"
@@ -147,8 +152,75 @@ export async function requireActiveEntitlement(
     data?.is_active !== true ||
     (expiry !== null && (!Number.isFinite(expiry) || expiry + renewalGraceMs <= Date.now()))
   ) {
+    if (await recoverEntitlementFromRevenueCat(admin, userID, entitlementID)) return;
     throw new HttpError(403, "premium_required", "Kumusta Pro is required.");
   }
+}
+
+/// The mirror is written by RevenueCat webhooks, and RevenueCat sends none when
+/// a purchase made under its anonymous ID is later aliased to the account. A
+/// renewal webhook can also be lost. Before refusing a learner, ask RevenueCat
+/// directly and repair the mirror, so a paying learner is never locked out.
+/// This only ever runs for a request that would otherwise be refused, so it
+/// cannot take access away from anyone.
+async function recoverEntitlementFromRevenueCat(
+  admin: SupabaseClient,
+  userID: string,
+  entitlementID: string,
+): Promise<boolean> {
+  if (
+    !Deno.env.get("REVENUECAT_SECRET_API_KEY")?.trim() ||
+    !Deno.env.get("REVENUECAT_PROJECT_ID")?.trim()
+  ) return false;
+
+  // Bounds RevenueCat traffic from an account that really has no subscription.
+  try {
+    await consumeQuota(admin, userID, "revenuecat_sync", 12, 120);
+  } catch {
+    return false;
+  }
+
+  let customer: Awaited<ReturnType<typeof fetchRevenueCatCustomer>>;
+  try {
+    customer = await fetchRevenueCatCustomer([userID]);
+  } catch (error) {
+    if (error instanceof HttpError && error.code === "revenuecat_customer_not_found") {
+      return false;
+    }
+    console.error("entitlement_recovery_failed", {
+      code: error instanceof HttpError ? error.code : "unknown",
+    });
+    // RevenueCat could not answer, so the learner may well be subscribed.
+    // Report a retryable outage rather than "no subscription".
+    throw new HttpError(503, "entitlement_unavailable", "Please try again shortly.");
+  }
+
+  let mirrored: Awaited<ReturnType<typeof mirrorEntitlements>>;
+  try {
+    mirrored = await mirrorEntitlements(admin, userID, "live_recovery", undefined, customer);
+  } catch (error) {
+    console.error("entitlement_recovery_mirror_failed", {
+      code: error instanceof HttpError ? error.code : "unknown",
+    });
+    throw new HttpError(503, "entitlement_unavailable", "Please try again shortly.");
+  }
+  const entitlement = mirrored.find((candidate) =>
+    candidate.entitlement_id === entitlementID && candidate.is_active
+  );
+  console.info("entitlement_recovery", { recovered: entitlement !== undefined });
+  if (!entitlement) return false;
+
+  // Best effort: access is already restored and must not depend on this.
+  try {
+    if (await adoptUnmappedPurchase(admin, userID, entitlement)) {
+      console.info("entitlement_recovery_adopted_purchase");
+    }
+  } catch (error) {
+    console.error("entitlement_recovery_adoption_failed", {
+      code: error instanceof HttpError ? error.code : "unknown",
+    });
+  }
+  return true;
 }
 
 /// Requires an atomic, service-role-only Postgres function. It intentionally
