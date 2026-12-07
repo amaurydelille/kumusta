@@ -22,7 +22,7 @@ what is next.
 | `supabase/tests/` | SQL assertions (`baseline_security.sql`) |
 | `supabase/ops/` | One-off operational SQL (e.g. the email-worker cron) |
 | `scripts/` | Content, audio and parity scripts |
-| `site/` | Static website: home, privacy, terms and support (deploy on Vercel with root `site`) |
+| `site/` | Website (Next.js 16, App Router): home, support, privacy, terms. `cd site && npm install && npm run dev`; deploy on Vercel with root directory `site` and the Next.js preset |
 | `art/` | Tuko artwork sources and the image-generation prompt pack |
 
 ## Supabase
